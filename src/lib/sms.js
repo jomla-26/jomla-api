@@ -5,11 +5,13 @@
 //   twilio : TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM  (رقم أو اسم مرسل)
 //   infobip: INFOBIP_BASE_URL (مثل xxxx.api.infobip.com), INFOBIP_API_KEY, INFOBIP_FROM
 // مفتاح أمان: الإرسال الفعلي مقفول افتراضيًا (يوفر الرصيد أثناء التجربة). يُفتح بإضافة SMS_ENABLED=1 في Railway.
-export const smsEnabled = () => process.env.SMS_ENABLED === "1";
+// قراءة متغيرات البيئة بتسامح مع مسافات أو أسطر زائدة جت من اللصق
+const env = (k) => String(process.env[k] ?? "").trim();
+export const smsEnabled = () => env("SMS_ENABLED") === "1";
 
 export function smsConfigured() {
-  const p = process.env.SMS_PROVIDER;
-  if (p === "resala") return Boolean(process.env.RESALA_TOKEN);
+  const p = env("SMS_PROVIDER").toLowerCase();
+  if (p === "resala") return Boolean(env("RESALA_TOKEN"));
   if (p === "twilio") return Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_FROM);
   if (p === "infobip") return Boolean(process.env.INFOBIP_BASE_URL && process.env.INFOBIP_API_KEY && process.env.INFOBIP_FROM);
   return false;
@@ -26,20 +28,22 @@ export function toInternational(rawPhone) {
 export async function sendSms(phone, text) {
   if (!smsEnabled()) throw new Error("SMS مقفول (SMS_ENABLED غير مفعّل)");
   const to = toInternational(phone);
-  const provider = process.env.SMS_PROVIDER;
+  const provider = env("SMS_PROVIDER").toLowerCase();
   if (provider === "resala") {
-    const base = (process.env.RESALA_BASE_URL || "https://dev.resala.ly/api/v1").replace(/\/+$/, "");
+    const base = (env("RESALA_BASE_URL") || "https://dev.resala.ly/api/v1").replace(/\/+$/, "");
     const qs = new URLSearchParams();
-    if (process.env.RESALA_SENDER) qs.set("sender", process.env.RESALA_SENDER);
-    const url = `${base}/messages${process.env.RESALA_TEST === "1" ? "?test&" : "?"}${qs}`;
+    if (env("RESALA_SENDER")) qs.set("sender", env("RESALA_SENDER"));
+    const url = `${base}/messages${env("RESALA_TEST") === "1" ? "?test&" : "?"}${qs}`;
     const r = await fetch(url, {
       method: "POST",
-      headers: { Authorization: `Bearer ${process.env.RESALA_TOKEN}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${env("RESALA_TOKEN")}`, "Content-Type": "application/json" },
       body: JSON.stringify({ phone: to, content: text }),
       signal: AbortSignal.timeout(15_000),
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(`Resala ${r.status} ${j.type || ""}: ${j.message || ""}`);
+    // سطر نتيجة بدون رقم كامل ولا نص الرسالة: يكفي لمعرفة هل خرجت فعليًا أم تجربة
+    console.log(`[SMS] resala OK http=${r.status} env=${j.env ?? (env("RESALA_TEST") === "1" ? "test" : "?")} status=${j.status ?? "-"} sender=${j.sender_name ?? "-"} to=${to.slice(0, 5)}***${to.slice(-2)}`);
     return;
   }
   if (provider === "twilio") {
