@@ -699,6 +699,56 @@ authRouter.post("/sessions/:id/revoke", authenticate, asyncRoute(async (req, res
   res.json({ ok: true, self: id === req.actor.sid });
 }));
 
+// "نسيت كلمة المرور" بالرمز: يطلب رمز SMS من /otp/request، ثم يكتب الرمز + كلمة المرور الجديدة هنا،
+// فتتغير كلمة المرور ويدخل مباشرة. المدير العام وشريكه (long_session) يستعملون رمز الاسترجاع فقط.
+authRouter.post("/password/reset-with-otp", ...otpVerifyLimiters, asyncRoute(async (req, res) => {
+  const { accountType, phone, otp } = verifySchema.parse(req.body);
+  const newPassword = passwordSchema.parse(req.body?.newPassword);
+  const cfg = TABLES[accountType];
+  const normalized = normalizePhone(phone);
+  const INVALID = "الرمز غير صالح أو منتهي الصلاحية";
+  const user = await findLoginUser(accountType, normalized);
+  if (!user) throw new ApiError(401, INVALID);
+  assertUsable(accountType, user);
+  if (accountType === "employee") {
+    const t = await query(`SELECT long_session FROM employees WHERE id = $1`, [user.id]);
+    if (t.rows[0]?.long_session) throw new ApiError(403, "حساب المدير العام يستعمل رمز الاسترجاع الخاص به");
+  }
+  const { rows: att } = await query(
+    `UPDATE ${cfg.table} SET otp_attempts = otp_attempts + 1
+      WHERE id = $1 AND otp_hash IS NOT NULL AND otp_expires_at > now() AND otp_attempts < $2
+      RETURNING otp_hash, otp_attempts`,
+    [user.id, OTP_MAX_ATTEMPTS]
+  );
+  if (!att.length) {
+    await query(`UPDATE ${cfg.table} SET otp_hash = NULL WHERE id = $1 AND otp_hash IS NOT NULL AND otp_attempts >= $2`, [user.id, OTP_MAX_ATTEMPTS]);
+    throw new ApiError(401, INVALID);
+  }
+  if (!(await verifyOtp(otp, att[0].otp_hash))) {
+    if (att[0].otp_attempts >= OTP_MAX_ATTEMPTS) {
+      await query(`UPDATE ${cfg.table} SET otp_hash = NULL, otp_expires_at = NULL WHERE id = $1`, [user.id]);
+    }
+    await auditAuthFailure("auth.reset_otp_failed", accountType, user, req);
+    throw new ApiError(401, "الرمز غير صحيح");
+  }
+  const newHash = await hashOtp(newPassword);
+  const upd = await query(
+    `UPDATE ${cfg.table}
+        SET password_hash = $3, password_set_at = now(), otp_hash = NULL, otp_expires_at = NULL, otp_attempts = 0,
+            temp_code_hash = NULL, temp_code_expires_at = NULL, failed_logins = 0, locked_until = NULL,
+            token_version = token_version + 1
+      WHERE id = $1 AND otp_hash = $2`,
+    [user.id, att[0].otp_hash, newHash]
+  );
+  if (!upd.rowCount) throw new ApiError(401, INVALID);
+  invalidateAuthCache(accountType, user.id);
+  await writeAudit(pool, {
+    actorType: accountType, actorId: user.id, actorName: user.name, action: "auth.password_reset_otp",
+    entityType: accountType, entityId: user.id, entityLabel: user.name, ip: req.ip,
+  });
+  res.json(await finishPasswordLogin(accountType, user, req));
+}));
+
 // "نسيت كلمة المرور": طلب مراجعة يوصل الإدارة مع السبب. الرد عام دايمًا (ما نكشفش هل الرقم مسجل)
 authRouter.post("/password/forgot", ...strictLimiters, asyncRoute(async (req, res) => {
   const { accountType, phone } = loginBase.parse(req.body);
