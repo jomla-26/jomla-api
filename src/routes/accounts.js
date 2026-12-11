@@ -10,7 +10,7 @@ import {
   stripSecrets, invalidateAuthCache, employeeHasPermission,
 } from "../middleware/auth.js";
 import { queueNotification, notifyStaffWithPermission } from "../lib/notify.js";
-import { smsConfigured, smsEnabled, sendSms } from "../lib/sms.js";
+import { smsConfigured, smsEnabled, sendSms, usesResalaPins, sendResalaPin } from "../lib/sms.js";
 import { makeRegisterChallenge, checkRegisterChallenge } from "../lib/registerOtp.js";
 import { checkOtpPhoneLimit } from "./auth.js";
 
@@ -60,10 +60,18 @@ accountsRouter.post("/:kind/register/otp", registerOtpLimiter, asyncRoute(async 
   const dup = await query(`SELECT 1 FROM ${cfg.table} WHERE phone = $1`, [phone]);
   if (dup.rows.length) throw new ApiError(409, "رقم الهاتف مسجّل مسبقًا، جرّب تسجيل الدخول");
   await checkOtpPhoneLimit(phone, req.params.kind);
-  const { code, challenge } = makeRegisterChallenge(phone);
+  let given;
+  if (smsEnabled() && usesResalaPins()) {
+    try { given = await sendResalaPin(phone, 6); }
+    catch (err) {
+      console.error("[SMS] فشل الإرسال:", err.message);
+      throw new ApiError(502, "تعذّر إرسال رمز التحقق حاليًا، حاول بعد قليل أو تواصل مع الدعم");
+    }
+  }
+  const { code, challenge } = makeRegisterChallenge(phone, given);
   if (!smsEnabled()) {
     console.log(`[OTP-REGISTER] ${phone} → ${code}  (SMS مقفول)`);
-  } else if (smsConfigured()) {
+  } else if (!given && smsConfigured()) {
     try {
       await sendSms(phone, `رمز جملة: ${code}`);
     } catch (err) {

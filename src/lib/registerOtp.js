@@ -8,8 +8,8 @@ const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const sign = (phone, exp, code) =>
   crypto.createHmac("sha256", process.env.JWT_SECRET || "").update(`${phone}|${exp}|${code}`).digest("base64url");
 
-export function makeRegisterChallenge(phone) {
-  const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
+export function makeRegisterChallenge(phone, givenCode) {
+  const code = givenCode ? String(givenCode) : String(crypto.randomInt(0, 1000000)).padStart(6, "0");
   const exp = Date.now() + TTL_MS;
   return { code, challenge: `${b64({ p: phone, e: exp })}.${sign(phone, exp, code)}` };
 }

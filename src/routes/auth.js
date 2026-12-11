@@ -1,4 +1,4 @@
-import { smsConfigured, smsEnabled, sendSms } from "../lib/sms.js";
+import { smsConfigured, smsEnabled, sendSms, usesResalaPins, sendResalaPin } from "../lib/sms.js";
 import crypto from "node:crypto";
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
@@ -143,7 +143,16 @@ authRouter.post("/otp/request", ...otpRequestLimiters, asyncRoute(async (req, re
   // أثناء التجربة الإرسال مقفول (SMS_ENABLED غير مفعّل): الرمز يتولد ويظهر فقط في لوقات Railway
   // (سطر [OTP] رقم → رمز) والمدير يعطيه لصاحب الرقم. ما يتصل بـ Twilio ولا يتصرف رصيد.
   const smsOff = !fixedTestOtp && !smsEnabled();
-  const otp = fixedTestOtp ?? generateOtp();
+  let otp = fixedTestOtp ?? generateOtp();
+  // Resala: نستعمل /pins (مخصص لرموز التحقق)؛ هو يولّد الرمز ويرسله، ونحفظ نحن هاشه للمقارنة
+  let sentViaPin = false;
+  if (!fixedTestOtp && !smsOff && usesResalaPins()) {
+    try { otp = await sendResalaPin(normalized, 4); sentViaPin = true; }
+    catch (err) {
+      console.error("[SMS] فشل الإرسال:", err.message);
+      throw new ApiError(502, "تعذّر إرسال رمز التحقق حاليًا، حاول بعد قليل");
+    }
+  }
   const hash = await hashOtp(otp);
   // رمز جديد = عدّاد محاولات جديد
   await query(
@@ -162,6 +171,8 @@ authRouter.post("/otp/request", ...otpRequestLimiters, asyncRoute(async (req, re
     console.log(`[AUTH] رقم تجربة (${normalized}): كود ثابت، بدون إرسال واتساب`);
   } else if (smsOff) {
     // لا إرسال: الرمز في اللوقات فقط
+  } else if (sentViaPin) {
+    // أُرسل أصلًا عبر /pins
   } else if (smsConfigured()) {
     // رسالة نصية (SMS) هي الطريقة الأساسية لو مضبوطة؛ لو فشلت وواتساب مضبوط نجرب واتساب كاحتياط
     const msg = `رمز جملة: ${otp}`; // أقصر نص ممكن: جزء واحد (70 حرف عربي) = أرخص

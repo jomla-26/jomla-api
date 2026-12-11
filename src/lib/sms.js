@@ -25,6 +25,32 @@ export function toInternational(rawPhone) {
   return p;
 }
 
+
+// إرسال رمز التحقق عبر Resala: نستعمل واجهة /pins المخصصة لرموز التحقق (تولّد الرمز وترسله وترجّعه لنا).
+// مفتاح public يكفي لها، بعكس /messages (نص حر) الذي يطلب صلاحية admin/own.
+export const usesResalaPins = () => env("SMS_PROVIDER").toLowerCase() === "resala" && Boolean(env("RESALA_TOKEN"));
+
+export async function sendResalaPin(phone, len = 4) {
+  if (!smsEnabled()) throw new Error("SMS مقفول (SMS_ENABLED غير مفعّل)");
+  const to = toInternational(phone);
+  const base = (env("RESALA_BASE_URL") || "https://dev.resala.ly/api/v1").replace(/\/+$/, "");
+  const qs = new URLSearchParams({ service_name: env("RESALA_SERVICE_NAME") || "Jomla", len: String(len) });
+  if (env("RESALA_SENDER")) qs.set("sender", env("RESALA_SENDER"));
+  const test = env("RESALA_TEST") === "1";
+  const r = await fetch(`${base}/pins?${qs}${test ? "&test" : ""}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${env("RESALA_TOKEN")}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ phone: to }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`Resala ${r.status} ${j.type || ""}: ${j.message || ""}`);
+  const pin = String(j.pin ?? "");
+  if (!new RegExp(`^\\d{${len}}$`).test(pin)) throw new Error("Resala: رد بدون رمز صالح");
+  console.log(`[SMS] resala pin OK http=${r.status} test=${test} sender=${j.sender_name ?? "-"} to=${to.slice(0, 5)}***${to.slice(-2)}`);
+  return pin;
+}
+
 export async function sendSms(phone, text) {
   if (!smsEnabled()) throw new Error("SMS مقفول (SMS_ENABLED غير مفعّل)");
   const to = toInternational(phone);
