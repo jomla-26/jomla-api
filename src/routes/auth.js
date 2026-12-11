@@ -57,7 +57,7 @@ async function auditAuthFailure(action, accountType, user, req) {
 const OTP_COOLDOWN_SECONDS = 45;
 const OTP_MAX_PER_HOUR = 5;
 
-async function checkOtpPhoneLimit(phone, accountType) {
+export async function checkOtpPhoneLimit(phone, accountType) {
   const { rows: lastReq } = await query(
     `SELECT created_at FROM otp_requests WHERE phone = $1 ORDER BY created_at DESC LIMIT 1`,
     [phone]

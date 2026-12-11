@@ -10,6 +10,9 @@ import {
   stripSecrets, invalidateAuthCache, employeeHasPermission,
 } from "../middleware/auth.js";
 import { queueNotification, notifyStaffWithPermission } from "../lib/notify.js";
+import { smsConfigured, smsEnabled, sendSms } from "../lib/sms.js";
+import { makeRegisterChallenge, checkRegisterChallenge } from "../lib/registerOtp.js";
+import { checkOtpPhoneLimit } from "./auth.js";
 
 export const accountsRouter = Router();
 
@@ -30,6 +33,8 @@ const registerLimiter = rateLimit({
 });
 
 const registerSchema = z.object({
+  otp: z.string().regex(/^\d{6}$/, "اكتب رمز التحقق (6 أرقام)"),
+  challenge: z.string().min(10).max(500),
   businessName: z.string().trim().min(2).max(200),
   phone: z.string().min(9).max(20),
   address: z.string().max(500).optional(),
@@ -43,10 +48,34 @@ const registerSchema = z.object({
   commissionRate: z.number().min(0).max(100).optional(),
 });
 
+// طلب رمز تحقق للتسجيل: يرسل SMS لرقم الهاتف ويرجّع challenge للتطبيق (الرمز نفسه لا يرجع)
+const registerOtpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, max: 8, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: (req) => `${req.ip}|${normalizePhone(req.body?.phone) || "-"}`,
+  message: { error: "محاولات كثيرة، يرجى المحاولة بعد قليل" },
+});
+accountsRouter.post("/:kind/register/otp", registerOtpLimiter, asyncRoute(async (req, res) => {
+  const cfg = assertKind(req.params.kind);
+  const phone = normalizePhone(z.string().min(9).max(20).parse(req.body?.phone));
+  const dup = await query(`SELECT 1 FROM ${cfg.table} WHERE phone = $1`, [phone]);
+  if (dup.rows.length) throw new ApiError(409, "رقم الهاتف مسجّل مسبقًا، جرّب تسجيل الدخول");
+  await checkOtpPhoneLimit(phone, req.params.kind);
+  const { code, challenge } = makeRegisterChallenge(phone);
+  if (!smsEnabled()) {
+    console.log(`[OTP-REGISTER] ${phone} → ${code}  (SMS مقفول)`);
+  } else if (smsConfigured()) {
+    sendSms(phone, `رمز جملة: ${code}`).catch((err) => console.error("[SMS] فشل الإرسال:", err.message));
+  }
+  res.json({ sent: true, challenge, message: "تم إرسال رمز التحقق إلى هاتفك" });
+}));
+
 accountsRouter.post("/:kind/register", registerLimiter, asyncRoute(async (req, res) => {
   const cfg = assertKind(req.params.kind);
   const body = registerSchema.parse(req.body);
   const phone = normalizePhone(body.phone);
+  if (!checkRegisterChallenge(phone, body.otp, body.challenge)) {
+    throw new ApiError(401, "رمز التحقق غير صحيح أو منتهي، اطلب رمزًا جديدًا");
+  }
 
   const created = await withTransaction(async (client) => {
     const dup = await client.query(`SELECT id FROM ${cfg.table} WHERE phone = $1`, [phone]);
