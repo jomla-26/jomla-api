@@ -64,7 +64,12 @@ accountsRouter.post("/:kind/register/otp", registerOtpLimiter, asyncRoute(async 
   if (!smsEnabled()) {
     console.log(`[OTP-REGISTER] ${phone} → ${code}  (SMS مقفول)`);
   } else if (smsConfigured()) {
-    sendSms(phone, `رمز جملة: ${code}`).catch((err) => console.error("[SMS] فشل الإرسال:", err.message));
+    try {
+      await sendSms(phone, `رمز جملة: ${code}`);
+    } catch (err) {
+      console.error("[SMS] فشل الإرسال:", err.message);
+      throw new ApiError(502, "تعذّر إرسال رمز التحقق حاليًا، حاول بعد قليل أو تواصل مع الدعم");
+    }
   }
   res.json({ sent: true, challenge, message: "تم إرسال رمز التحقق إلى هاتفك" });
 }));
