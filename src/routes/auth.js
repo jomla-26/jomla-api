@@ -700,7 +700,7 @@ authRouter.post("/sessions/:id/revoke", authenticate, asyncRoute(async (req, res
 }));
 
 // "نسيت كلمة المرور" بالرمز: يطلب رمز SMS من /otp/request، ثم يكتب الرمز + كلمة المرور الجديدة هنا،
-// فتتغير كلمة المرور ويدخل مباشرة. المدير العام وشريكه (long_session) يستعملون رمز الاسترجاع فقط.
+// فتتغير كلمة المرور ويدخل مباشرة. لكل الحسابات (بما فيها المدير العام وشريكه).
 authRouter.post("/password/reset-with-otp", ...otpVerifyLimiters, asyncRoute(async (req, res) => {
   const { accountType, phone, otp } = verifySchema.parse(req.body);
   const newPassword = passwordSchema.parse(req.body?.newPassword);
@@ -710,10 +710,6 @@ authRouter.post("/password/reset-with-otp", ...otpVerifyLimiters, asyncRoute(asy
   const user = await findLoginUser(accountType, normalized);
   if (!user) throw new ApiError(401, INVALID);
   assertUsable(accountType, user);
-  if (accountType === "employee") {
-    const t = await query(`SELECT long_session FROM employees WHERE id = $1`, [user.id]);
-    if (t.rows[0]?.long_session) throw new ApiError(403, "حساب المدير العام يستعمل رمز الاسترجاع الخاص به");
-  }
   const { rows: att } = await query(
     `UPDATE ${cfg.table} SET otp_attempts = otp_attempts + 1
       WHERE id = $1 AND otp_hash IS NOT NULL AND otp_expires_at > now() AND otp_attempts < $2
