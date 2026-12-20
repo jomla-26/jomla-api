@@ -98,6 +98,9 @@ app.use((err, req, res, _next) => {
   if (["22P02", "22007", "22003", "23514", "23503", "23505"].includes(err?.code)) {
     console.error(`[DB-ERROR] ${_req.method} ${_req.path} code=${err.code} table=${err.table || "-"} column=${err.column || "-"} constraint=${err.constraint || "-"} msg=${err.message} detail=${err.detail || "-"}`);
   }
+  // JSON تالف أو طلب أكبر من الحد: أخطاء عميل (400/413) مش أخطاء سيرفر، وما نسجّلها كأخطاء
+  if (err?.type === "entity.parse.failed") return res.status(400).json({ error: "صيغة الطلب غير صالحة" });
+  if (err?.type === "entity.too.large") return res.status(413).json({ error: "حجم الطلب كبير جدًا" });
   if (err instanceof ZodError) {
     return res.status(400).json({
       error: "بيانات غير صالحة",
